@@ -2,6 +2,7 @@
 """
 Librería independiente para conectar y comunicarse con Raspberry Pi Pico
 Basada en el protocolo de MicroPython, sin dependencia de Thonny
+Incluye limpieza automática de puertos y manejo de conflictos
 """
 
 import serial
@@ -9,6 +10,9 @@ import serial.tools.list_ports
 import time
 import threading
 import logging
+import subprocess
+import os
+import signal
 from typing import Optional, List, Dict, Tuple, Callable
 from dataclasses import dataclass
 
@@ -27,6 +31,7 @@ class PicoConnection:
     """
     Clase principal para conectar y comunicarse con Raspberry Pi Pico
     Implementa el protocolo completo de MicroPython sin dependencia de Thonny
+    Incluye limpieza automática de puertos y manejo de conflictos
     """
     
     # Constantes del protocolo MicroPython
@@ -36,6 +41,61 @@ class PicoConnection:
     SOFT_REBOOT_CMD = b"\x04"      # Ctrl+D - Soft reboot
     PASTE_MODE_CMD = b"\x05"       # Ctrl+E - Entrar en modo paste
     EOT = b"\x04"                  # End of Transmission
+    
+    @staticmethod
+    def cleanup_ports():
+        """
+        Limpia todos los procesos que puedan estar usando puertos del Pico
+        """
+        logger.info("🧹 Limpiando procesos relacionados con Pico...")
+        
+        commands = [
+            ['pkill', '-f', 'pico_bridge'],
+            ['pkill', '-f', 'pico_connection_lib'],
+            ['pkill', '-f', 'simulador-openblock-link'],
+            ['pkill', '-f', 'node.*simulador'],
+            ['lsof', '-ti:20111'],
+            ['lsof', '/dev/cu.usbmodem*'],
+            ['fuser', '-k', '/dev/cu.usbmodem*']
+        ]
+        
+        for cmd in commands:
+            try:
+                if cmd[0] == 'lsof' and len(cmd) > 2:
+                    # Para lsof, obtener PIDs y matarlos
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                    if result.stdout.strip():
+                        pids = result.stdout.strip().split('\n')
+                        for pid in pids:
+                            if pid.isdigit():
+                                try:
+                                    os.kill(int(pid), signal.SIGKILL)
+                                    logger.info(f"🔪 Proceso {pid} terminado")
+                                except:
+                                    pass
+                else:
+                    subprocess.run(cmd, capture_output=True, timeout=5)
+            except:
+                pass  # Ignorar errores de comandos
+        
+        logger.info("✅ Limpieza de puertos completada")
+        time.sleep(2)  # Esperar para liberación completa
+    
+    @staticmethod
+    def check_port_available(port):
+        """
+        Verifica si un puerto está disponible
+        """
+        try:
+            result = subprocess.run(['lsof', port], capture_output=True, text=True, timeout=5)
+            if result.stdout.strip():
+                logger.warning(f"⚠️  Puerto {port} ocupado por: {result.stdout.strip()}")
+                return False
+            else:
+                logger.info(f"✅ Puerto {port} libre")
+                return True
+        except:
+            return True  # Asumir libre si no se puede verificar
     
     # Prompts de MicroPython
     NORMAL_PROMPT = b">>> "
@@ -100,14 +160,26 @@ class PicoConnection:
         
         return ports
     
-    def connect(self) -> bool:
+    def connect(self, auto_cleanup=True) -> bool:
         """
         Conectar al Pico
+        
+        Args:
+            auto_cleanup: Si True, limpia puertos automáticamente antes de conectar
         
         Returns:
             True si la conexión fue exitosa, False en caso contrario
         """
         try:
+            # Limpieza automática de puertos si está habilitada
+            if auto_cleanup:
+                self.cleanup_ports()
+            
+            # Verificar si el puerto está disponible
+            if not self.check_port_available(self.port):
+                logger.warning(f"Puerto {self.port} ocupado, intentando liberar...")
+                self.cleanup_ports()
+            
             logger.info(f"Conectando a {self.port}...")
             
             # Crear conexión serial
